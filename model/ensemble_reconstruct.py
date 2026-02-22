@@ -63,7 +63,7 @@ def prepare_data_multi(batch, device, batch_size=1, use_sar=True):
         dates = torch.stack((torch.tensor(in_S1_td),torch.tensor(in_S2_td))).float().mean(dim=0).to(device)
     else:
         x     = in_S2 # torch.stack(in_S2,dim=1)
-        dates = torch.tensor(in_S2_td).float().to(device)
+        dates = in_S2_td.detach().clone().float().to(device)
     
     return x.unsqueeze(dim=0), y.unsqueeze(dim=0), in_m.unsqueeze(dim=0), dates
 

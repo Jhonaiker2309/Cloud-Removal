@@ -6,6 +6,7 @@ geopandas>=0.10.0
 tqdm>=4.64.0
 matplotlib>=3.5.2
 rasterio>=1.2.10
+tifffile>=2023.1.23
 s2cloudless>=1.6.0
 natsort
 fvcore

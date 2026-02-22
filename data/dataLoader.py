@@ -14,6 +14,7 @@ from s2cloudless import S2PixelCloudDetector
 
 import rasterio
 from rasterio.merge import merge
+import tifffile
 from scipy.ndimage import gaussian_filter
 from torch.utils.data import Dataset
 
@@ -25,8 +26,13 @@ def read_tif(path_IMG):
     tif = rasterio.open(path_IMG)
     return tif
 
-def read_img(tif):
-    return tif.read().astype(np.float32)
+def read_img(path_IMG):
+    img = tifffile.imread(path_IMG).astype(np.float32)
+    if img.ndim == 2:
+        return img[np.newaxis, ...]              # (H, W)    -> (1, H, W)
+    if img.ndim == 3 and img.shape[0] > img.shape[2]:
+        return np.moveaxis(img, -1, 0)           # (H, W, C) -> (C, H, W)
+    return img                                   # already   (C, H, W)
 
 def rescale(img, oldMin, oldMax):
     oldRange = oldMax - oldMin
@@ -370,20 +376,23 @@ class SEN12MSCRTS(Dataset):
     # load images at a given patch pdx for given time points tdx
     def get_imgs(self, pdx, tdx=range(0,30)):
         # load the images and infer the masks
+        s2_paths = [os.path.join(self.root_dir, img) for img in np.array(self.paths[pdx]['S2'])[tdx]]
         if self.use_sar and 'S1' in self.paths[pdx]:
-            s1_tif   = [read_tif(os.path.join(self.root_dir, img)) for img in np.array(self.paths[pdx]['S1'])[tdx]]
+            s1_paths = [os.path.join(self.root_dir, img) for img in np.array(self.paths[pdx]['S1'])[tdx]]
+            s1_tif   = [read_tif(p) for p in s1_paths]
         else:
-            s1_tif = []
-        
-        s2_tif   = [read_tif(os.path.join(self.root_dir, img)) for img in np.array(self.paths[pdx]['S2'])[tdx]]
+            s1_paths = []
+            s1_tif   = []
+
+        s2_tif   = [read_tif(p) for p in s2_paths]
         coord    = [list(tif.bounds) for tif in s2_tif]
-        
+
         if self.use_sar and 'S1' in self.paths[pdx]:
-            s1       = [process_SAR(read_img(img), self.method) for img in s1_tif]
+            s1       = [process_SAR(read_img(p), self.method) for p in s1_paths]
         else:
             s1 = []
-            
-        s2       = [read_img(img) for img in s2_tif]  # note: pre-processing happens after cloud detection
+
+        s2       = [read_img(p) for p in s2_paths]  # note: pre-processing happens after cloud detection
         masks    = None if not self.cloud_masks else [get_cloud_map(img, self.cloud_masks, self.cloud_detector) for img in s2]
 
         # get statistics and additional meta information
@@ -668,13 +677,14 @@ class SEN12MSCR(Dataset):
         return paths
 
     def __getitem__(self, pdx):  # get the triplet of patch with ID pdx
-        s1_tif          = read_tif(os.path.join(self.root_dir, self.paths[pdx]['S1']))
-        s2_tif          = read_tif(os.path.join(self.root_dir, self.paths[pdx]['S2']))
-        s2_cloudy_tif   = read_tif(os.path.join(self.root_dir, self.paths[pdx]['S2_cloudy']))
+        s1_path         = os.path.join(self.root_dir, self.paths[pdx]['S1'])
+        s2_path         = os.path.join(self.root_dir, self.paths[pdx]['S2'])
+        s2_cloudy_path  = os.path.join(self.root_dir, self.paths[pdx]['S2_cloudy'])
+        s2_tif          = read_tif(s2_path)          # keep rasterio only for bounds
         coord           = list(s2_tif.bounds)
-        s1              = process_SAR(read_img(s1_tif), self.method)
-        s2              = read_img(s2_tif)           # note: pre-processing happens after cloud detection
-        s2_cloudy       = read_img(s2_cloudy_tif)    # note: pre-processing happens after cloud detection
+        s1              = process_SAR(read_img(s1_path), self.method)
+        s2              = read_img(s2_path)           # note: pre-processing happens after cloud detection
+        s2_cloudy       = read_img(s2_cloudy_path)    # note: pre-processing happens after cloud detection
         mask            = None if not self.cloud_masks else get_cloud_map(s2_cloudy, self.cloud_masks, self.cloud_detector)
 
         sample = {'input': {'S1': s1,

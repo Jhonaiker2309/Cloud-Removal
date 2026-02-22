@@ -28,6 +28,7 @@ from src.learning.metrics import img_metrics, avg_img_metrics
 import math
 import torch
 from torch.utils.tensorboard import SummaryWriter
+from torch.amp import GradScaler, autocast
 
 from src import utils, losses
 
@@ -113,8 +114,7 @@ def seed_packages(seed):
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     os.environ['PYTHONHASHSEED'] = str(seed)
-    torch.use_deterministic_algorithms(True, warn_only=True)
-    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.benchmark = True
 
 def seed_worker(worker_id):
     worker_seed = torch.initial_seed() % 2**32
@@ -194,7 +194,7 @@ def prepare_data_multi(batch, device, config):
         dates = torch.stack((torch.tensor(in_S1_td),torch.tensor(in_S2_td))).float().mean(dim=0).to(device)
     else:
         x     = torch.stack(in_S2,dim=1)
-        dates = torch.tensor(in_S2_td).float().to(device)
+        dates = in_S2_td.detach().clone().float().to(device)
     
     return x, y, in_m, dates
 
@@ -296,7 +296,7 @@ def continuous_matshow(data, min=0, max=1):
     # cax = plt.colorbar(mat, ticks=np.arange(min, max + 1))
     return fig
 
-def iterate(model, data_loader, config, writer, mode="train", epoch=None, device=None):
+def iterate(model, data_loader, config, writer, mode="train", epoch=None, device=None, scaler=None):
     if len(data_loader) == 0: raise ValueError("Received data loader with zero samples!")
     loss_meter = AverageValueMeter()
     img_meter  = avg_img_metrics()
@@ -371,11 +371,18 @@ def iterate(model, data_loader, config, writer, mode="train", epoch=None, device
                             try: export(covar[bdx], 'covar', export_dir, file_id=idx)
                             except: export(var[bdx], 'var', export_dir, file_id=idx)
         else: # training
-            
-            # compute single-model mean and variance predictions
-            model.set_input(inputs)
-            model.optimize_parameters() # not using model.forward() directly
-            out    = model.fake_B.detach().cpu()
+            with autocast('cuda', dtype=torch.bfloat16):
+                model.set_input(inputs)
+                model.optimizer_G.zero_grad()
+                model.forward()
+                model.get_loss_G()
+                loss = model.loss_G
+
+            scaler.scale(loss).backward()
+            scaler.step(model.optimizer_G)
+            scaler.update()
+
+            out = model.fake_B.detach().cpu()
 
             # read variance predictions stored on generator
             if hasattr(model.netG, 'variance') and model.netG.variance is not None:
@@ -587,7 +594,12 @@ def import_from_path(split, config):
 def main(config):
 
     prepare_output(config)
+    if config.device == 'cuda':
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA not available. Install PyTorch with CUDA support or use --device cpu")
+        print(f"Using GPU: {torch.cuda.get_device_name(0)}")
     device = torch.device(config.device)
+    scaler = GradScaler('cuda')
 
     # define data sets
     if config.pretrain: # pretrain / training on mono-temporal data
@@ -611,6 +623,9 @@ def main(config):
         shuffle=True,
         worker_init_fn=seed_worker, generator=f,
         num_workers=config.num_workers,
+        pin_memory=True,
+        persistent_workers=config.num_workers > 0,
+        prefetch_factor=2 if config.num_workers > 0 else None,
     )
     val_loader = torch.utils.data.DataLoader(
         dt_val,
@@ -618,20 +633,26 @@ def main(config):
         shuffle=False,
         worker_init_fn=seed_worker, generator=g,
         num_workers=config.num_workers,
+        pin_memory=True,
+        persistent_workers=config.num_workers > 0,
+        prefetch_factor=2 if config.num_workers > 0 else None,
     )
     test_loader = torch.utils.data.DataLoader(
         dt_test,
         batch_size=config.batch_size,
         shuffle=False,
         worker_init_fn=seed_worker, generator=g,
-        #num_workers=config.num_workers,
+        num_workers=config.num_workers,
+        pin_memory=True,
+        persistent_workers=config.num_workers > 0,
+        prefetch_factor=4 if config.num_workers > 0 else None,
     )
 
     print("Train {}, Val {}, Test {}".format(len(dt_train), len(dt_val), len(dt_test)))
 
     # model definition
     # (compiled model hangs up in validation step on some systems, retry in the future for pytorch > 2.0)
-    model = get_model(config) #torch.compile(get_model(config))
+    model = torch.compile(get_model(config))
 
     # set model properties
     model.len_epoch = len(train_loader)
@@ -702,6 +723,7 @@ def main(config):
             mode="train",
             epoch=epoch,
             device=device,
+            scaler=scaler
         )
         
         # do regular validation steps at the end of each training epoch
