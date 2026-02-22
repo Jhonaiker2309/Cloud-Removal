@@ -1,3 +1,50 @@
-images/* 
-*/_pycache__/*
-images.tar.gz
+# Data
+images/
+*.tar.gz
+*.npy
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.spyderproject
+.spyproject
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Testing
+.pytest_cache/
+htmlcov/
+.coverage
+.tox/
+.nox/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+
+# Project-specific
+results/
+inference/
+logs/
+util/precomputed/
+sentinel_test_images/
+todo.txt

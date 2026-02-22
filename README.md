@@ -9,83 +9,167 @@ This repository contains code accompanying the paper
 
 For additional information:
 
-* The publication is available in the [CVPRW Proceedings](https://openaccess.thecvf.com/content/CVPR2023W/EarthVision/papers/Ebel_UnCRtainTS_Uncertainty_Quantification_for_Cloud_Removal_in_Optical_Satellite_Time_CVPRW_2023_paper.pdf). 
+* The publication is available in the [CVPRW Proceedings](https://openaccess.thecvf.com/content/CVPR2023W/EarthVision/papers/Ebel_UnCRtainTS_Uncertainty_Quantification_for_Cloud_Removal_in_Optical_Satellite_Time_CVPRW_2023_paper.pdf).
 * The SEN12MS-CR-TS data set is accessible at the MediaTUM page [here](https://mediatum.ub.tum.de/1639953) (train split) and [here](https://mediatum.ub.tum.de/1659251) (test split).
 * You can find additional information on this and related projects on the associated [cloud removal projects page](https://patrickTUM.github.io/cloud_removal/).
-* For any further questions, please reach out to me here or via the credentials on my [website](https://pwjebel.com).
+
+---
+
+## Project Structure
+
+```
+Cloud-Removal/
+├── data/
+│   ├── dataLoader.py           # SEN12MSCRTS dataset class (preprocessed .npy)
+│   └── preprocess_to_npy.py    # Script to convert raw .tif → .npy + cloud masks
+├── model/
+│   ├── parse_args.py           # CLI argument parser
+│   ├── train_reconstruct.py    # Training script
+│   ├── test_reconstruct.py     # Inference script
+│   └── src/
+│       ├── model_utils.py      # Model factory, save/load checkpoints
+│       ├── losses.py           # Loss functions (MGNLL, etc.)
+│       ├── utils.py            # General utilities
+│       ├── backbones/          # Network architectures (UnCRtainTS, UTAE, UNet, etc.)
+│       └── learning/           # Metrics and weight initialization
+├── util/
+│   ├── detect_cloudshadow.py   # Cloud/shadow mask detection
+│   ├── dl_data.sh              # Dataset download script
+│   └── utils.py                # Misc utilities
+├── requirements.txt
+└── .gitignore
+```
+
 ---
 
 ## Installation
-### Dataset
 
-You can easily download the multi-temporal SEN12MS-CR-TS (and, optionally, the mono-temporal SEN12MS-CR) dataset via the shell script in [`./util/dl_data.sh`](https://github.com/PatrickTUM/UnCRtainTS/blob/main/util/dl_data.sh). Alternatively, you may download the SEN12MS-CR-TS data set (or parts of it) via the MediaTUM website [here](https://mediatum.ub.tum.de/1639953) (train split) and [here](https://mediatum.ub.tum.de/1659251) (test split), with further instructions provided in the dataset's own [dedicated repository](https://github.com/PatrickTUM/SEN12MS-CR-TS#dataset).
+### 1. Dataset
 
-### Code
-Clone this repository via `git clone https://github.com/PatrickTUM/UnCRtainTS.git`.
+Download the SEN12MS-CR-TS dataset via the shell script in [`./util/dl_data.sh`](./util/dl_data.sh) or from MediaTUM: [train split](https://mediatum.ub.tum.de/1639953), [test split](https://mediatum.ub.tum.de/1659251).
 
-and set up the Python environment via 
+### 2. Environment
+
+Create a virtual environment and install dependencies:
 
 ```bash
-conda env create --file environment.yaml
-conda activate uncrtaints
-```
-
-Alternatively, you may install all that's needed via 
-```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
-or by building a Docker image of `Dockerfile` and deploying a container.
 
-The code is written in Python 3 and uses PyTorch $\geq$ 2.0. It is strongly recommended to run the code with CUDA and GPU support. The code has been developed and deployed in Ubuntu 20 LTS and should be able to run in any comparable OS.
+The code uses **Python 3** and **PyTorch >= 2.8** with **CUDA**. Training on GPU is strongly recommended.
+
+### 3. Preprocess Data (required)
+
+The training pipeline works exclusively with preprocessed `.npy` files. After downloading the raw `.tif` dataset, convert it:
+
+```bash
+python data/preprocess_to_npy.py \
+    --root ./images/SEN12MSCRTS \
+    --output ./images/SEN12MSCRTS_npy \
+    --workers 4 \
+    --export_coverage ./util/precomputed
+```
+
+This will:
+- Read each S2 `.tif` file and apply intensity normalization (`process_MS`)
+- Compute cloud masks via `s2cloudless`
+- Save preprocessed images as `.npy` (float16) and cloud masks to `--output` (default: `<root>_npy`)
+- Optionally export per-split coverage statistics to `--export_coverage` for faster data loading
+
+The output directory mirrors the same structure as the original, so it can be shared independently of the raw `.tif` files. The script is **resumable** — already processed files are skipped automatically.
 
 ---
 
 ## Usage
-### Dataset 
-If you already have your own model in place or wish to build one on the SEN12MS-CR-TS data loader for training and testing, the data loader can be used as a stand-alone script as demonstrated in `./standalone_dataloader.py`. This only requires the files `./data/dataLoader.py` (the actual data loader) and `./util/detect_cloudshadow.py` (if this type of cloud detector is chosen).
 
-For using the dataset as a stand-alone with your own model, loading multi-temporal multi-modal data from SEN12MS-CR-TS is as simple as
+### Training
 
-``` python
+```bash
+cd model
+python train_reconstruct.py \
+    --experiment_name my_experiment \
+    --root1 ../images/SEN12MSCRTS_npy \
+    --root2 ../images/SEN12MSCRTS_npy \
+    --precomputed ../util/precomputed \
+    --model uncrtaints \
+    --input_t 3 \
+    --region all \
+    --epochs 20 \
+    --lr 0.001 \
+    --batch_size 4 \
+    --gamma 1.0 \
+    --scale_by 10.0 \
+    --loss MGNLL \
+    --covmode diag \
+    --var_nonLinearity softplus \
+    --block_type mbconv \
+    --n_head 16 \
+    --device cuda \
+    --res_dir ./results
+```
+
+Key flags:
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--root1` | Path to preprocessed SEN12MS-CR-TS (train split) | `/home/data/SEN12MSCRTS` |
+| `--root2` | Path to preprocessed SEN12MS-CR-TS (val/test splits) | `/home/data/SEN12MSCRTS` |
+| `--precomputed` | Path to precomputed coverage statistics | `./util/precomputed` |
+| `--model` | Architecture: `uncrtaints`, `utae`, `unet` | `uncrtaints` |
+| `--input_t` | Number of input time points | `3` |
+| `--loss` | Loss function: `l1`, `l2`, `GNLL`, `MGNLL` | `MGNLL` |
+| `--min_cov` / `--max_cov` | Cloud coverage range for input sampling | `0.0` / `1.0` |
+| `--device` | `cuda` or `cpu` | `cuda` |
+
+For a full list, see `model/parse_args.py`.
+
+### Testing
+
+```bash
+cd model
+python test_reconstruct.py \
+    --experiment_name my_experiment \
+    --root2 ../images/SEN12MSCRTS_npy \
+    --precomputed ../util/precomputed \
+    --input_t 3 \
+    --region all \
+    --export_every 1 \
+    --res_dir ./inference \
+    --weight_folder ./results
+```
+
+The test script automatically loads the training configuration from `conf.json` in the experiment directory.
+
+### Using the DataLoader Standalone
+
+```python
 import torch
 from data.dataLoader import SEN12MSCRTS
-dir_SEN12MSCRTS = '/path/to/your/SEN12MSCRTS'
-sen12mscrts     = SEN12MSCRTS(dir_SEN12MSCRTS, split='all', region='all', n_input_samples=3)
-dataloader      = torch.utils.data.DataLoader(sen12mscrts)
 
-for pdx, samples in enumerate(dataloader): print(samples['input'].keys())
+dataset = SEN12MSCRTS(
+    './images/SEN12MSCRTS_npy',
+    split='train',
+    region='all',
+    n_input_samples=3,
+    import_data_path='./util/precomputed'
+)
+dataloader = torch.utils.data.DataLoader(dataset, batch_size=4)
+
+for batch in dataloader:
+    print(batch['input']['S2'][0].shape)  # (B, C, H, W)
+    break
 ```
 
-and, likewise, if you wish to (pre-)train on the mono-temporal multi-modal SEN12MS-CR dataset:
- 
-``` python
-import torch
-from data.dataLoader import SEN12MSCR
-dir_SEN12MSCR   = '/path/to/your/SEN12MSCR'
-sen12mscr       = SEN12MSCR(dir_SEN12MSCR, split='all', region='all')
-dataloader      = torch.utils.data.DataLoader(sen12mscr)
+### TensorBoard
 
-for pdx, samples in enumerate(dataloader): print(samples['input'].keys())
-```
+Training and validation metrics are logged to TensorBoard:
 
-Note that computing cloud masks on the fly, depending on the choice of cloud detection, may slow down data loading. For greater efficiency, files of pre-computed cloud coverage statistics can be 
-downloaded [here](https://u.pcloud.link/publink/show?code=kZXdbk0ZaAHNV2a5ofbB9UW4xCyCT0YFYAFk) or pre-computed via `./util/pre_compute_data_samples.py`, and then loaded with the `--precomputed /path/to/files/` flag.
-
-### Basic Commands
-You can train a new model via
 ```bash
-cd ./UnCRtainTS/model
-python train_reconstruct.py --experiment_name my_first_experiment --root1 path/to/SEN12MSCRtrain --root2 path/to/SEN12MSCRtest --root3 path/to/SEN12MSCR --model uncrtaints --input_t 3 --region all --epochs 20 --lr 0.001 --batch_size 4 --gamma 1.0 --scale_by 10.0 --trained_checkp "" --loss MGNLL --covmode diag --var_nonLinearity softplus --display_step 10 --use_sar --block_type mbconv --n_head 16 --device cuda --res_dir ./results --rdm_seed 1
+tensorboard --logdir ./logs
 ```
-and you can test a (pre-)trained model via
-```bash
-python test_reconstruct.py --experiment_name my_first_experiment -root1 path/to/SEN12MSCRtrain --root2 path/to/SEN12MSCRtest --root3 path/to/SEN12MSCR --input_t 3 --region all --export_every 1 --res_dir ./inference --weight_folder ./results
-```
-
-For a list and description of all flags, please see the parser file `./model/parse_args.py`. To perform inference with pre-trained models, [here](https://u.pcloud.link/publink/show?code=kZsdbk0Z5Y2Y2UEm48XLwOvwSVlL8R2L3daV)'s where you can find the checkpoints. Every checkpoint is accompanied by a json file, documenting the flags set during training and expected to reproduce the model's behavior at test time. If pointing towards the exported configurations upon call, the correct settings get loaded automatically in the test script. Finally, following the exporting of model predictions via `test_reconstruct.py`, multiple models' outputs can be ensembled via `ensemble_reconstruct.py`, to obtain estimates of epistemic uncertainty.
 
 ---
-
 
 ## References
 
@@ -98,12 +182,11 @@ If you use this code, our models or data set for your research, please cite [thi
         year = {2023},
         organization = {IEEE},
         url = {"https://openaccess.thecvf.com/content/CVPR2023W/EarthVision/papers/Ebel_UnCRtainTS_Uncertainty_Quantification_for_Cloud_Removal_in_Optical_Satellite_Time_CVPRW_2023_paper.pdf"}
-} 
+}
 ```
 You may also be interested in our related works, which you can discover on the accompanying [cloud removal projects website](https://patrickTUM.github.io/cloud_removal/).
 
 
-
 ## Credits
 
-This code was originally based on the [UTAE](https://github.com/VSainteuf/utae-paps) and the [SEN12MS-CR-TS](https://github.com/PatrickTUM/SEN12MS-CR-TS) repositories. Thanks for making your code publicly available! We hope this repository will equally contribute to the development of future exciting work.
+This code was originally based on the [UTAE](https://github.com/VSainteuf/utae-paps) and the [SEN12MS-CR-TS](https://github.com/PatrickTUM/SEN12MS-CR-TS) repositories.

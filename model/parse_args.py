@@ -63,23 +63,19 @@ def create_parser(mode='train'):
     parser.add_argument("--val_every", default=1, type=int, help="Interval in epochs between two validation steps.")
     parser.add_argument("--val_after", default=0, type=int, help="Do validation only after that many epochs.")
 
-    # flags specific to SEN12MS-CR and SEN12MS-CR-TS
-    parser.add_argument("--use_sar", dest="use_sar", action="store_true", default=False, help="whether to use SAR or not")
-    parser.add_argument("--pretrain", dest="pretrain", action="store_true", help="whether to perform pretraining on SEN12MS-CR or training on SEN12MS-CR-TS") 
+    # flags specific to SEN12MS-CR-TS
     parser.add_argument("--input_t", default=3, type=int, help="number of input time points to sample, unet3d needs at least 4 time points")
     parser.add_argument("--ref_date", default="2014-04-03", type=str, help="reference date for Sentinel observations")
     parser.add_argument("--sample_type", default="cloudy_cloudfree", type=str, help="type of samples returned [cloudy_cloudfree | generic]")
-    parser.add_argument("--vary_samples", dest="vary_samples", action="store_false", help="whether to sample different time points across epochs or not") 
-    parser.add_argument("--min_cov", default=0.0, type=float, help="The minimum cloud coverage to accept per input sample at train time. Gets overwritten by --vary_samples")
-    parser.add_argument("--max_cov", default=1.0, type=float, help="The maximum cloud coverage to accept per input sample at train time. Gets overwritten by --vary_samples")
+    parser.add_argument("--min_cov", default=0.0, type=float, help="The minimum cloud coverage to accept per input sample at train time")
+    parser.add_argument("--max_cov", default=1.0, type=float, help="The maximum cloud coverage to accept per input sample at train time")
     parser.add_argument("--root1", default='/home/data/SEN12MSCRTS', type=str, help="path to your copy of SEN12MS-CR-TS")
     parser.add_argument("--root2", default='/home/data/SEN12MSCRTS', type=str, help="path to your copy of SEN12MS-CR-TS validation & test splits")
-    parser.add_argument("--root3", default='/home/data/SEN12MSCR', type=str, help="path to your copy of SEN12MS-CR for pretraining")
     parser.add_argument("--precomputed", default='/home/code/UnCRtainTS/util/precomputed', type=str, help="path to pre-computed cloud statistics")
     parser.add_argument("--region", default="all", type=str, help="region to (sub-)sample ROI from [all|africa|america|asiaEast|asiaWest|europa]")
     parser.add_argument("--max_samples_count", default=int(1e9), type=int, help="count of data (sub-)samples to take")
     parser.add_argument("--max_samples_frac", default=1.0, type=float, help="fraction of data (sub-)samples to take")
-    parser.add_argument("--profile", dest="profile", action="store_true", help="whether to profile code or not") 
+    parser.add_argument("--profile", dest="profile", action="store_true", help="whether to profile code or not")
     parser.add_argument("--trained_checkp", default="", type=str, help="Path to loading a pre-trained network *.pth file, rather than initializing weights randomly")
 
     # flags specific to uncertainty modeling
@@ -89,7 +85,6 @@ def create_parser(mode='train'):
 
     # flags specific for testing
     parser.add_argument("--weight_folder", type=str, default="./results", help="Path to the main folder containing the pre-trained weights")
-    parser.add_argument("--use_custom", dest="use_custom", action="store_true", help="whether to test on individually specified patches or not")
     parser.add_argument("--load_config", default='', type=str, help="path of conf.json file to load")
 
     return parser

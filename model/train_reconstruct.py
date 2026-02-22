@@ -21,7 +21,7 @@ dirname = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(os.path.dirname(dirname))
 
 from parse_args import create_parser
-from data.dataLoader import SEN12MSCR, SEN12MSCRTS
+from data.dataLoader import SEN12MSCRTS
 from src.model_utils import get_model, save_model, freeze_layers, load_model, load_checkpoint
 from src.learning.metrics import img_metrics, avg_img_metrics
 
@@ -60,16 +60,6 @@ config   = utils.str2list(parser.parse_args(), list_args=["encoder_widths", "dec
 if config.model in['unet', 'utae']:
     assert len(config.encoder_widths) == len(config.decoder_widths)
     config.loss = 'l2'
-    if config.model=='unet':
-        # train U-Net from scratch
-        config.pretrain=True
-        config.trained_checkp = ''
-
-if config.pretrain:  # pre-training is on a single time point
-    config.input_t = config.n_head = 1
-    config.sample_type = 'pretrain'
-    if config.model=='unet': config.batch_size = 32
-    config.positional_encoding = False
 
 if config.loss in ['GNLL', 'MGNLL']:
     # for univariate losses, default to univariate mode (batched across channels)
@@ -92,7 +82,7 @@ if config.resume_from:
     with open(load_conf, 'rt') as f:
         t_args = argparse.Namespace()
         # do not overwrite the following flags by their respective values in the config file
-        no_overwrite = ['pid', 'num_workers', 'root1', 'root2', 'root3', 'resume_from', 'trained_checkp', 'epochs', 'encoder_widths', 'decoder_widths', 'lr']
+        no_overwrite = ['pid', 'num_workers', 'root1', 'root2', 'resume_from', 'trained_checkp', 'epochs', 'encoder_widths', 'decoder_widths', 'lr']
         conf_dict = {key:val for key,val in json.load(f).items() if key not in no_overwrite}
         for key, val in vars(config).items(): 
             if key in no_overwrite: conf_dict[key] = val
@@ -167,18 +157,6 @@ def export(arrs, mod, export_dir, file_id=None):
         np.save(os.path.join(export_dir, f'img-{file_id}_{mod}{num}.npy'), arr.cpu())
 
 def prepare_data(batch, device, config):
-    if config.pretrain: return prepare_data_mono(batch, device, config)
-    else: return prepare_data_multi(batch, device, config)
-
-def prepare_data_mono(batch, device, config):
-    x = batch['input']['S2'].to(device).unsqueeze(1)
-    if config.use_sar: 
-        x = torch.cat((batch['input']['S1'].to(device).unsqueeze(1), x), dim=2)
-    m = batch['input']['masks'].to(device).unsqueeze(1)
-    y = batch['target']['S2'].to(device).unsqueeze(1)
-    return x, y, m
-
-def prepare_data_multi(batch, device, config):
     in_S2       = recursive_todevice(batch['input']['S2'], device)
     in_S2_td    = recursive_todevice(batch['input']['S2 TD'], device)
     if config.batch_size>1: in_S2_td = torch.stack((in_S2_td)).T
@@ -186,16 +164,9 @@ def prepare_data_multi(batch, device, config):
     target_S2   = recursive_todevice(batch['target']['S2'], device)
     y           = torch.cat(target_S2,dim=0).unsqueeze(1)
 
-    if config.use_sar: 
-        in_S1 = recursive_todevice(batch['input']['S1'], device)
-        in_S1_td = recursive_todevice(batch['input']['S1 TD'], device)
-        if config.batch_size>1: in_S1_td = torch.stack((in_S1_td)).T
-        x     = torch.cat((torch.stack(in_S1,dim=1), torch.stack(in_S2,dim=1)),dim=2)
-        dates = torch.stack((torch.tensor(in_S1_td),torch.tensor(in_S2_td))).float().mean(dim=0).to(device)
-    else:
-        x     = torch.stack(in_S2,dim=1)
-        dates = in_S2_td.detach().clone().float().to(device)
-    
+    x     = torch.stack(in_S2,dim=1)
+    dates = in_S2_td.detach().clone().float().to(device)
+
     return x, y, in_m, dates
 
 
@@ -249,11 +220,7 @@ def log_train(writer, config, model, step, x, out, y, in_m, name='', var=None):
     writer.add_scalar(f'train/{name}{config.loss}', loss, step)
     writer.add_scalar(f'train/{name}total', loss, step)
     # use add_images for batch-wise adding across temporal dimension
-    if config.use_sar:
-        writer.add_image(f'Img/train/{name}in_s1', x[0,:,[0], ...], step, dataformats='NCHW')
-        writer.add_image(f'Img/train/{name}in_s2', x[0,:,[5,4,3], ...], step, dataformats='NCHW')
-    else:
-        writer.add_image(f'Img/train/{name}in_s2', x[0,:,[3,2,1], ...], step, dataformats='NCHW')
+    writer.add_image(f'Img/train/{name}in_s2', x[0,:,[3,2,1], ...], step, dataformats='NCHW')
     writer.add_image(f'Img/train/{name}out', out[0,0,[3,2,1], ...], step, dataformats='CHW')
     writer.add_image(f'Img/train/{name}y', y[0,0,[3,2,1], ...], step, dataformats='CHW')
     writer.add_image(f'Img/train/{name}m', in_m[0,:,None, ...], step, dataformats='NCHW')
@@ -308,13 +275,7 @@ def iterate(model, data_loader, config, writer, mode="train", epoch=None, device
     for i, batch in enumerate(tqdm(data_loader)):
         step = (epoch-1)*len(data_loader)+i
 
-        if config.sample_type == 'cloudy_cloudfree':
-            x, y, in_m, dates = prepare_data(batch, device, config)
-        elif config.sample_type == 'pretrain':
-            x, y, in_m = prepare_data(batch, device, config)
-            dates = None
-        else:
-            raise NotImplementedError
+        x, y, in_m, dates = prepare_data(batch, device, config)
         inputs = {'A': x, 'B': y, 'dates': dates, 'masks': in_m}
 
 
@@ -442,11 +403,7 @@ def iterate(model, data_loader, config, writer, mode="train", epoch=None, device
         writer.add_scalar(f'{mode}/loss', metrics[f"{mode}_loss"], step)
 
         # use add_images for batch-wise adding across temporal dimension
-        if config.use_sar:
-            writer.add_image(f'Img/{mode}/in_s1', x[0,:,[0], ...], step, dataformats='NCHW')
-            writer.add_image(f'Img/{mode}/in_s2', x[0,:,[5,4,3], ...], step, dataformats='NCHW')
-        else:
-            writer.add_image(f'Img/{mode}/in_s2', x[0,:,[3,2,1], ...], step, dataformats='NCHW')
+        writer.add_image(f'Img/{mode}/in_s2', x[0,:,[3,2,1], ...], step, dataformats='NCHW')
         writer.add_image(f'Img/{mode}/out', out[0,0,[3,2,1], ...], step, dataformats='CHW')
         writer.add_image(f'Img/{mode}/y', y[0,0,[3,2,1], ...], step, dataformats='CHW')
         writer.add_image(f'Img/{mode}/m', in_m[0,:,None, ...], step, dataformats='NCHW')
@@ -581,14 +538,11 @@ def save_results(metrics, path, split='test'):
         json.dump(metrics, outfile, indent=4)
 
 
-# check for file of pre-computed statistics, e.g. indices or cloud coverage
-def import_from_path(split, config):
-    if os.path.exists(os.path.join(os.path.dirname(os.getcwd()), 'util', 'precomputed')):
-        import_path = os.path.join(os.path.dirname(os.getcwd()), 'util', 'precomputed', f'generic_{config.input_t}_{split}_{config.region}_s2cloudless_mask.npy')
-    else:
-        import_path = os.path.join(config.precomputed, f'generic_{config.input_t}_{split}_{config.region}_s2cloudless_mask.npy')
-    import_data_path = import_path if os.path.isfile(import_path) else None
-    return import_data_path
+def get_import_data_path(config):
+    """Return precomputed directory if it exists, else None."""
+    if os.path.isdir(config.precomputed):
+        return config.precomputed
+    return None
     
 
 def main(config):
@@ -602,14 +556,10 @@ def main(config):
     scaler = GradScaler('cuda')
 
     # define data sets
-    if config.pretrain: # pretrain / training on mono-temporal data
-        dt_train    = SEN12MSCR(os.path.expanduser(config.root3), split='train', region=config.region, sample_type=config.sample_type)
-        dt_val      = SEN12MSCR(os.path.expanduser(config.root3), split='val', region=config.region, sample_type=config.sample_type) 
-        dt_test     = SEN12MSCR(os.path.expanduser(config.root3), split='test', region=config.region, sample_type=config.sample_type)
-    else:
-        dt_train    = SEN12MSCRTS(os.path.expanduser(config.root1), split='train', region=config.region, sample_type=config.sample_type, sampler = 'random' if config.vary_samples else 'fixed', n_input_samples=config.input_t, import_data_path=import_from_path('train', config), min_cov=config.min_cov, max_cov=config.max_cov, use_sar=config.use_sar)
-        dt_val      = SEN12MSCRTS(os.path.expanduser(config.root2), split='val', region='all', sample_type=config.sample_type , n_input_samples=config.input_t, import_data_path=import_from_path('val', config), use_sar=config.use_sar) 
-        dt_test     = SEN12MSCRTS(os.path.expanduser(config.root2), split='test', region='all', sample_type=config.sample_type , n_input_samples=config.input_t, import_data_path=import_from_path('test', config), use_sar=config.use_sar)
+    import_path = get_import_data_path(config)
+    dt_train    = SEN12MSCRTS(os.path.expanduser(config.root1), split='train', region=config.region, sample_type=config.sample_type, sampler='fixed', n_input_samples=config.input_t, import_data_path=import_path, min_cov=config.min_cov, max_cov=config.max_cov)
+    dt_val      = SEN12MSCRTS(os.path.expanduser(config.root2), split='val', region='all', sample_type=config.sample_type, n_input_samples=config.input_t, import_data_path=import_path)
+    dt_test     = SEN12MSCRTS(os.path.expanduser(config.root2), split='test', region='all', sample_type=config.sample_type, n_input_samples=config.input_t, import_data_path=import_path)
 
     # wrap to allow for subsampling, e.g. for test runs etc
     dt_train    = torch.utils.data.Subset(dt_train, range(0, min(config.max_samples_count, len(dt_train), int(len(dt_train)*config.max_samples_frac))))
@@ -704,17 +654,6 @@ def main(config):
         #   ~ else, dataloader provides same samples no matter what epoch training starts/resumes from
         #   ~ note: only re-seed train split dataloader (if config.vary_samples), but keep all others consistent
         #   ~ if desiring different runs, then the seeds must at least be config.epochs numbers apart
-        if config.vary_samples:
-            # condition dataloader samples on current epoch count
-            f.manual_seed(config.rdm_seed + epoch)
-            train_loader = torch.utils.data.DataLoader(
-                            dt_train,
-                            batch_size=config.batch_size,
-                            shuffle=True,
-                            worker_init_fn=seed_worker, generator=f,
-                            num_workers=config.num_workers,
-                            )
-
         train_metrics = iterate(
             model,
             data_loader=train_loader,

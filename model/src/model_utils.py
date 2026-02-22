@@ -5,7 +5,6 @@ sub_dir = os.path.join(os.getcwd(), 'model')
 if os.path.isdir(sub_dir): os.chdir(sub_dir)
 from src.backbones import base_model, utae, uncrtaints
 
-S1_BANDS = 2
 S2_BANDS = 13
 
 def get_base_model(config):
@@ -16,7 +15,7 @@ def get_base_model(config):
 def get_generator(config):
     if "unet" in config.model:
             model = utae.UNet(
-                input_dim=S1_BANDS*config.use_sar+S2_BANDS,
+                input_dim=S2_BANDS,
                 encoder_widths=config.encoder_widths,
                 decoder_widths=config.decoder_widths,
                 out_conv=config.out_conv,
@@ -35,30 +34,8 @@ def get_generator(config):
                 padding_mode=config.padding_mode,
             )
     elif "utae" in config.model:
-        if config.pretrain:
-            # on monotemporal data, just use a simple U-Net
-            model = utae.UNet(
-                input_dim=S1_BANDS*config.use_sar+S2_BANDS, 
-                encoder_widths=config.encoder_widths,
-                decoder_widths=config.decoder_widths,
-                out_conv=config.out_conv,
-                out_nonlin_mean=config.mean_nonLinearity,
-                out_nonlin_var=config.var_nonLinearity,
-                str_conv_k=4,
-                str_conv_s=2,
-                str_conv_p=1,
-                encoder_norm=config.encoder_norm,
-                norm_skip='batch',
-                norm_up='batch',
-                decoder_norm=config.decoder_norm,
-                encoder=False,
-                return_maps=False,
-                pad_value=config.pad_value,
-                padding_mode=config.padding_mode,
-            )
-        else:
-            model = utae.UTAE(
-                input_dim=S1_BANDS*config.use_sar+S2_BANDS,
+        model = utae.UTAE(
+                input_dim=S2_BANDS,
                 encoder_widths=config.encoder_widths,
                 decoder_widths=config.decoder_widths,
                 out_conv=config.out_conv,
@@ -84,7 +61,7 @@ def get_generator(config):
             )
     elif 'uncrtaints' == config.model:
         model = uncrtaints.UNCRTAINTS(
-                input_dim=S1_BANDS*config.use_sar+S2_BANDS,
+                input_dim=S2_BANDS,
                 encoder_widths=config.encoder_widths,
                 decoder_widths=config.decoder_widths, 
                 out_conv=config.out_conv,
@@ -104,7 +81,7 @@ def get_generator(config):
                 separate_out=config.separate_out,
                 use_v=config.use_v,
                 block_type=config.block_type,
-                is_mono=config.pretrain
+                is_mono=False
             )
     else: raise NotImplementedError
     return model
